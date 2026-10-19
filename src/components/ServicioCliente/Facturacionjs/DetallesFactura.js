@@ -22,6 +22,7 @@ import {
   Spin,
   Space,
   Popover,
+  Tooltip,
 } from "antd";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { Text, PDFDownloadLink } from "@react-pdf/renderer";
@@ -30,6 +31,9 @@ import {
   MailTwoTone,
   FilePdfTwoTone,
   CloseCircleTwoTone,
+  PlusOutlined,
+  EditOutlined,
+  DeleteOutlined,
 } from "@ant-design/icons";
 
 import {
@@ -44,6 +48,14 @@ import {
   getFacturaRelacionX,
   getRelationTypes,
 } from "../../../apis/ApisServicioCliente/FacturaApi";
+
+import {
+  createServicioFactura,
+  updateServicioFactura,
+  deleteServicioFactura,
+} from "../../../apis/ApisServicioCliente/FacturaServicio";
+
+import { getServicioData } from "../../../apis/ApisServicioCliente/ServiciosApi";
 
 import { Api_Host } from "../../../apis/api";
 import PaymentCards from "../Facturacionjs/FacturaPagos";
@@ -146,6 +158,17 @@ const DetallesFactura = () => {
   const [relationtypeId, setRelationTypeId] = useState(null);
   const [showErrores, setShowErrors] = useState(false);
 
+  const [servicioEnEdicion, setServicioEnEdicion] = useState(null);
+  const [descripcionEdicion, setDescripcionEdicion] = useState("");
+  const [servicioAEliminar, setServicioAEliminar] = useState(null);
+  const [modalEliminarNivel1, setModalEliminarNivel1] = useState(false);
+  const [modalEliminarNivel2, setModalEliminarNivel2] = useState(false);
+  const [servicioActualizando, setServicioActualizando] = useState(false);
+
+  const [modalAgregarServicio, setModalAgregarServicio] = useState(false);
+  const [serviciosCatalogo, setServiciosCatalogo] = useState([]);
+  const [formNuevoServicio] = Form.useForm();
+
   const moneda = useMemo(() => getMonedaInfo(factura?.monedaCodigo), [factura?.monedaCodigo]);
   const esUSD = moneda.codigo === "USD";
 
@@ -167,12 +190,14 @@ const DetallesFactura = () => {
 
   const servicios = useMemo(
     () =>
-      (factura?.servicios ?? []).map((serv) => ({
-        key: serv.servicioId,
+      (factura?.servicios ?? []).map((serv, index) => ({
+        key: serv.facturaServicioId ?? index,
         servicio: serv.servicio?.nombre || "",
         cantidad: serv.cantidad,
         precioUnitario: Number(serv.precioUnitario || 0),
         total: Number(serv.subtotal || 0),
+        descripcion: serv.descripcion,
+        facturaServicioId: serv.facturaServicioId
       })),
     [factura?.servicios]
   );
@@ -247,8 +272,192 @@ const DetallesFactura = () => {
     [relationtype]
   );
 
-  const columnsConceptos = useMemo(
-    () => [
+  const refreshPreFactura = useCallback(async () => {
+    const preResp = await getAllDataPreFactura(id);
+    setDataFactura(preResp?.data ?? null);
+  }, [id]);
+
+  const refreshFactura = useCallback(async () => {
+    const [facturaResp, preResp] = await Promise.all([
+      getAllDataFactura(id),
+      getAllDataPreFactura(id),
+    ]);
+    const facturaData = facturaResp?.data ?? {};
+    setFactura(facturaData);
+    setDataFactura(preResp?.data ?? null);
+    return facturaData;
+  }, [id]);
+
+  const sincronizarImporteConTotalFinal = useCallback(async () => {
+    const facturaActualizada = await refreshFactura();
+    const nuevoImporte = facturaActualizada?.valores?.totalFinal;
+
+    if (nuevoImporte !== undefined && nuevoImporte !== null) {
+      await updatepachFactura(id, { importe: nuevoImporte });
+      await refreshFactura();
+    }
+  }, [id, refreshFactura]);
+
+  const abrirEdicionServicio = useCallback((record) => {
+    if (facturaExiste === true) return;
+    setServicioEnEdicion(record);
+    setDescripcionEdicion(record?.descripcion || "");
+  }, [facturaExiste]);
+
+  const cerrarEdicionServicio = useCallback(() => {
+    setServicioEnEdicion(null);
+    setDescripcionEdicion("");
+  }, []);
+
+  const confirmarEdicionServicio = useCallback(async () => {
+    if (!servicioEnEdicion) return;
+
+    const nuevaDescripcion = descripcionEdicion?.trim();
+    if (!nuevaDescripcion) {
+      message.warning("La descripción no puede estar vacía.");
+      return;
+    }
+
+    if (
+      servicioEnEdicion.facturaServicioId === null ||
+      servicioEnEdicion.facturaServicioId === undefined
+    ) {
+      message.error("No se pudo identificar el servicio a actualizar.");
+      cerrarEdicionServicio();
+      return;
+    }
+
+    try {
+      setServicioActualizando(true);
+      await updateServicioFactura(servicioEnEdicion.facturaServicioId, {
+        descripcion: nuevaDescripcion,
+      });
+      await refreshFactura();
+      message.success("Descripción actualizada correctamente");
+      cerrarEdicionServicio();
+    } catch (error) {
+      console.error("Error al actualizar la descripción del servicio:", error);
+      message.error("No se pudo actualizar la descripción del servicio.");
+    } finally {
+      setServicioActualizando(false);
+    }
+  }, [servicioEnEdicion, descripcionEdicion, refreshFactura, cerrarEdicionServicio]);
+
+  const iniciarEliminarServicio = useCallback((record) => {
+    if (facturaExiste === true) return;
+    if (servicios.length <= 1) {
+      message.warning("Debe quedar al menos un servicio en la factura.");
+      return;
+    }
+    setServicioAEliminar(record);
+    setModalEliminarNivel1(true);
+  }, [facturaExiste, servicios.length]);
+
+  const continuarEliminarServicio = useCallback(() => {
+    setModalEliminarNivel1(false);
+    setModalEliminarNivel2(true);
+  }, []);
+
+  const cerrarEliminarServicio = useCallback(() => {
+    setServicioAEliminar(null);
+    setModalEliminarNivel1(false);
+    setModalEliminarNivel2(false);
+  }, []);
+
+  const confirmarEliminarServicio = useCallback(async () => {
+    if (!servicioAEliminar) return;
+
+    if (servicios.length <= 1) {
+      message.warning("No se puede eliminar el único servicio. Debe quedar al menos uno.");
+      cerrarEliminarServicio();
+      return;
+    }
+
+    if (
+      servicioAEliminar.facturaServicioId === null ||
+      servicioAEliminar.facturaServicioId === undefined
+    ) {
+      message.error("No se pudo identificar el servicio a eliminar.");
+      cerrarEliminarServicio();
+      return;
+    }
+
+    try {
+      setServicioActualizando(true);
+      await deleteServicioFactura(servicioAEliminar.facturaServicioId);
+
+      await sincronizarImporteConTotalFinal();
+
+      message.success("Servicio eliminado correctamente");
+      cerrarEliminarServicio();
+    } catch (error) {
+      console.error("Error al eliminar el servicio:", error);
+      message.error("No se pudo eliminar el servicio.");
+    } finally {
+      setServicioActualizando(false);
+    }
+  }, [servicioAEliminar, servicios.length, sincronizarImporteConTotalFinal, cerrarEliminarServicio]);
+
+  const abrirAgregarServicio = useCallback(async () => {
+    if (facturaExiste === true) return;
+
+    try {
+      const response = await getServicioData(organizationId);
+      const data = response?.data;
+      const lista = Array.isArray(data?.results)
+        ? data.results
+        : Array.isArray(data)
+        ? data
+        : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.servicios)
+        ? data.servicios
+        : [];
+      const catalogo = lista.map((s) => ({
+        id: s.id,
+        nombre: s.nombre || s.nombreServicio || s.descripcion || `Servicio ${s.id}`,
+        precio: s.precio,
+      }));
+      setServiciosCatalogo(catalogo);
+      setModalAgregarServicio(true);
+    } catch (error) {
+      console.error("Error al cargar el catálogo de servicios:", error);
+      message.error("No se pudieron cargar los servicios.");
+    }
+  }, [facturaExiste, organizationId]);
+
+  const cerrarAgregarServicio = useCallback(() => {
+    setModalAgregarServicio(false);
+    formNuevoServicio.resetFields();
+  }, [formNuevoServicio]);
+
+  const confirmarAgregarServicio = useCallback(async () => {
+    try {
+      setServicioActualizando(true);
+      const values = await formNuevoServicio.validateFields();
+
+      await createServicioFactura({
+        descripcion: (values.descripcion || "Sin Descripción").slice(0, 500),
+        precio: parseFloat(values.precio),
+        cantidad: values.cantidad,
+        factura: facturaId,
+        servicio: values.servicio,
+      });
+
+      await sincronizarImporteConTotalFinal();
+      message.success("Servicio agregado correctamente");
+      cerrarAgregarServicio();
+    } catch (error) {
+      if (error?.errorFields) return;
+      console.error("Error al agregar el servicio:", error);
+      message.error("No se pudo agregar el servicio.");
+    } finally {
+      setServicioActualizando(false);
+    }
+  }, [formNuevoServicio, facturaId, sincronizarImporteConTotalFinal, cerrarAgregarServicio]);
+
+  const columnsConceptos = useMemo(() => {
+    const columns = [
       {
         title: "Servicio",
         dataIndex: "servicio",
@@ -258,6 +467,11 @@ const DetallesFactura = () => {
         title: "Cantidad",
         dataIndex: "cantidad",
         key: "cantidad",
+      },
+      {
+        title: "Descripcion",
+        dataIndex: "descripcion",
+        key: "descripcion",
       },
       {
         title: "Precio Unitario",
@@ -271,9 +485,53 @@ const DetallesFactura = () => {
         key: "total",
         render: (valor) => `$${Number(valor || 0).toFixed(2)} ${esUSD ? "USD" : "MXN"}`,
       },
-    ],
-    [esUSD]
-  );
+    ];
+
+    if (facturaExiste !== true) {
+      columns.push({
+        title: "Acciones",
+        key: "acciones",
+        render: (_, record) => (
+          <Space>
+            <Button
+              type="link"
+              icon={<EditOutlined />}
+              onClick={() => abrirEdicionServicio(record)}
+              disabled={servicioActualizando}
+            >
+              Editar
+            </Button>
+            <Tooltip
+              title={
+                servicios.length <= 1
+                  ? "Debe quedar al menos un servicio en la factura"
+                  : ""
+              }
+            >
+              <Button
+                type="link"
+                danger
+                icon={<DeleteOutlined />}
+                onClick={() => iniciarEliminarServicio(record)}
+                disabled={servicioActualizando || servicios.length <= 1}
+              >
+                Eliminar
+              </Button>
+            </Tooltip>
+          </Space>
+        ),
+      });
+    }
+
+    return columns;
+  }, [
+    esUSD,
+    facturaExiste,
+    abrirEdicionServicio,
+    iniciarEliminarServicio,
+    servicios.length,
+    servicioActualizando,
+  ]);
 
   const refreshPagos = useCallback(async () => {
     try {
@@ -434,9 +692,29 @@ const DetallesFactura = () => {
     async (data) => {
       try {
         setLoading(true);
-        await updatepachFactura(id, data);
+        let payload = data;
+
+        if (data.porcentaje !== undefined) {
+          const porcentajeActual = Number(factura.porcentajeFactura || 0);
+          const nuevoPorcentaje = Number(data.porcentaje);
+          const importeActual = Number(valores.totalFinal || 0);
+          const factorActual = 1 - porcentajeActual / 100;
+          const factorNuevo = 1 - nuevoPorcentaje / 100;
+          const importeRecalculado =
+            factorActual !== 0 && Number.isFinite(nuevoPorcentaje)
+              ? (importeActual * factorNuevo) / factorActual
+              : importeActual;
+
+          payload = {
+            ...data,
+            importe: importeRecalculado.toFixed(2),
+          };
+        }
+
+        await updatepachFactura(id, payload);
         const refreshed = await getAllDataFactura(id);
         setFactura(refreshed?.data ?? {});
+        await refreshPreFactura();
         message.success("Dato actualizado correctamente");
       } catch (error) {
         console.error("Error al actualizar factura:", error);
@@ -445,7 +723,7 @@ const DetallesFactura = () => {
         setLoading(false);
       }
     },
-    [id]
+    [id, valores.totalFinal, factura.porcentajeFactura, refreshPreFactura]
   );
 
   const showModalCorreo = useCallback(() => {
@@ -873,6 +1151,11 @@ const DetallesFactura = () => {
                         </Descriptions.Item>
                         <Descriptions.Item label="Porcentaje">
                           {factura.porcentajeFactura}% 
+                          <PopInputEditar
+                          onActualizar={handleActualizar}
+                          label="porcentaje"
+                          fieldName="porcentaje"
+                          />
                         </Descriptions.Item>
                       </Descriptions>
                     </Col>
@@ -989,7 +1272,25 @@ const DetallesFactura = () => {
               </Col>
             </Row>
 
-            <h3 style={{ marginTop: "20px" }}>Conceptos</h3>
+            <Flex
+              wrap="wrap"
+              gap={12}
+              justify="space-between"
+              align="center"
+              style={{ marginTop: "20px" }}
+            >
+              <h3 style={{ margin: 0 }}>Conceptos</h3>
+              {facturaExiste !== true && (
+                <Button
+                  type="dashed"
+                  icon={<PlusOutlined />}
+                  onClick={abrirAgregarServicio}
+                  disabled={servicioActualizando}
+                >
+                  Agregar servicio
+                </Button>
+              )}
+            </Flex>
             <Table
               dataSource={servicios}
               columns={columnsConceptos}
@@ -997,6 +1298,204 @@ const DetallesFactura = () => {
               bordered
               rowKey={(record) => record.key}
             />
+
+            <Modal
+              title="Agregar servicio a la factura"
+              visible={modalAgregarServicio}
+              onCancel={() => !servicioActualizando && cerrarAgregarServicio()}
+              footer={[
+                <Button
+                  key="cancelar"
+                  onClick={cerrarAgregarServicio}
+                  disabled={servicioActualizando}
+                >
+                  Cancelar
+                </Button>,
+                <Button
+                  key="agregar"
+                  type="primary"
+                  loading={servicioActualizando}
+                  onClick={confirmarAgregarServicio}
+                >
+                  Agregar
+                </Button>,
+              ]}
+            >
+              <Form form={formNuevoServicio} layout="vertical">
+                <Form.Item
+                  label="Servicio"
+                  name="servicio"
+                  rules={[{ required: true, message: "Selecciona un servicio." }]}
+                >
+                  <Select
+                    showSearch
+                    placeholder="Selecciona un servicio"
+                    optionFilterProp="label"
+                    filterOption={(input, option) =>
+                      option.label.toLowerCase().includes(input.toLowerCase())
+                    }
+                    onChange={(servicioId) => {
+                      const servicio = serviciosCatalogo.find(
+                        (s) => s.id === servicioId
+                      );
+                      if (servicio) {
+                        formNuevoServicio.setFieldsValue({
+                          precio: servicio.precio ?? 0,
+                        });
+                      }
+                    }}
+                  >
+                    {serviciosCatalogo.map((serv) => (
+                      <Select.Option
+                        key={serv.id}
+                        value={serv.id}
+                        label={serv.nombre}
+                      >
+                        <Tooltip title={serv.nombre}>
+                          <div style={{ whiteSpace: "normal", wordWrap: "break-word" }}>
+                            {serv.nombre}
+                          </div>
+                        </Tooltip>
+                      </Select.Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+
+                <Row gutter={16}>
+                  <Col span={12}>
+                    <Form.Item
+                      label="Cantidad"
+                      name="cantidad"
+                      initialValue={1}
+                      rules={[{ required: true, message: "Ingresa la cantidad." }]}
+                    >
+                      <Input type="number" min={1} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={12}>
+                    <Form.Item
+                      label="Precio"
+                      name="precio"
+                      rules={[
+                        { required: true, message: "Ingresa el precio." },
+                        {
+                          validator: (_, value) =>
+                            Number(value) < 0
+                              ? Promise.reject("El precio no puede ser negativo.")
+                              : Promise.resolve(),
+                        },
+                      ]}
+                    >
+                      <Input type="number" min={0} />
+                    </Form.Item>
+                  </Col>
+                </Row>
+
+                <Form.Item label="Descripción" name="descripcion">
+                  <Input.TextArea
+                    rows={2}
+                    maxLength={500}
+                    showCount
+                    placeholder="Descripción del servicio"
+                  />
+                </Form.Item>
+              </Form>
+            </Modal>
+
+            <Modal
+              title="Editar descripción del servicio"
+              visible={!!servicioEnEdicion}
+              onCancel={() => !servicioActualizando && cerrarEdicionServicio()}
+              footer={[
+                <Button
+                  key="cancelar"
+                  onClick={cerrarEdicionServicio}
+                  disabled={servicioActualizando}
+                >
+                  Cancelar
+                </Button>,
+                <Button
+                  key="guardar"
+                  type="primary"
+                  loading={servicioActualizando}
+                  onClick={confirmarEdicionServicio}
+                >
+                  Guardar
+                </Button>,
+              ]}
+            >
+              <p>
+                Servicio: <strong>{servicioEnEdicion?.servicio || "N/A"}</strong>
+              </p>
+              <Input.TextArea
+                rows={4}
+                value={descripcionEdicion}
+                onChange={(e) => setDescripcionEdicion(e.target.value)}
+                placeholder="Descripción del servicio"
+                maxLength={500}
+                showCount
+              />
+            </Modal>
+
+            <Modal
+              title="¿Estás seguro de eliminar este servicio?"
+              visible={modalEliminarNivel1}
+              onCancel={() => !servicioActualizando && cerrarEliminarServicio()}
+              footer={[
+                <Button
+                  key="cancelar"
+                  onClick={cerrarEliminarServicio}
+                  disabled={servicioActualizando}
+                >
+                  Cancelar
+                </Button>,
+                <Button
+                  key="continuar"
+                  type="primary"
+                  danger
+                  onClick={continuarEliminarServicio}
+                  disabled={servicioActualizando}
+                >
+                  Continuar
+                </Button>,
+              ]}
+            >
+              <p>
+                Se eliminará el servicio{" "}
+                <strong>{servicioAEliminar?.servicio || "N/A"}</strong> de esta
+                factura. ¿Deseas continuar?
+              </p>
+            </Modal>
+
+            <Modal
+              title="Confirmación final"
+              visible={modalEliminarNivel2}
+              onCancel={() => !servicioActualizando && cerrarEliminarServicio()}
+              footer={[
+                <Button
+                  key="cancelar"
+                  onClick={cerrarEliminarServicio}
+                  disabled={servicioActualizando}
+                >
+                  Cancelar
+                </Button>,
+                <Button
+                  key="eliminar"
+                  type="primary"
+                  danger
+                  loading={servicioActualizando}
+                  onClick={confirmarEliminarServicio}
+                >
+                  Sí, eliminar definitivamente
+                </Button>,
+              ]}
+            >
+              <p>
+                Esta acción eliminará definitivamente el servicio{" "}
+                <strong>{servicioAEliminar?.servicio || "N/A"}</strong> y no se
+                puede deshacer.
+              </p>
+            </Modal>
           </Tabs.TabPane>
 
           <Tabs.TabPane tab="Pago" key="2">

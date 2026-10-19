@@ -47,6 +47,7 @@ const EditarOrdenTrabajo = () => {
   const { Title } = Typography;
   const { Option } = Select;
   const organizationId = useMemo(() => parseInt(localStorage.getItem("organizacion_id"), 10), []);
+  const defaultConcepto = {'servicio': null, 'cantidad': null, 'descripcion': '', 'eliminar': false};
 
 
   useEffect(() => {
@@ -303,9 +304,16 @@ const EditarOrdenTrabajo = () => {
                           label="Servicio"
                           rules={[{ required: true, message: "Seleccione un servicio" }]}
                         >
-                          <Select placeholder="Seleccione un servicio" showSearch >
+                          <Select 
+                          placeholder="Seleccione un servicio" 
+                          showSearch 
+                          optionFilterProp="label"
+                          filterOption={(input, option) =>
+                            option.label.toLowerCase().includes(input.toLowerCase())
+                          }
+                        >
                             {serviciosDisponibles.map((s) => (
-                              <Select.Option key={s.id} value={s.id}>
+                              <Select.Option key={s.id} value={s.id} label={s.nombreServicio}>
                                    {s.nombreServicio || s.nombre}
                               </Select.Option>
                             ))}
@@ -349,12 +357,12 @@ const EditarOrdenTrabajo = () => {
                       />
                     </Form.Item>
                   </Card>
-                ))}{/* 
+                ))}
                 <Form.Item>
-                  <Button type="dashed" onClick={() => add()} block icon={<PlusOutlined />}>
+                  <Button type="dashed" onClick={() => add(defaultConcepto)} block icon={<PlusOutlined />}>
                     Agregar Servicio
                   </Button>
-                </Form.Item>  */}
+                </Form.Item>
               </>
             )}
           </Form.List>
