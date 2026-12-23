@@ -172,6 +172,15 @@ const DetallesFactura = () => {
   const moneda = useMemo(() => getMonedaInfo(factura?.monedaCodigo), [factura?.monedaCodigo]);
   const esUSD = moneda.codigo === "USD";
 
+  // ---------------------------------------------------------------------------
+  // Validación de la metodo de pago.
+  // "PUE" significa "Pago en una sola exhibición".
+  // Si la factura es PUE no se deben crear pagos, por eso ocultamos el botón.
+  // Solo se considera PUE cuando el texto es exactamente "PUE".
+  const esFacturaPUE =
+    String(factura.metodoPago ?? "").trim().toUpperCase() === "PUE";
+  // ---------------------------------------------------------------------------
+
   const cliente = useMemo(
     () => ({
       nombreCompleto: factura?.contacto || "",
@@ -1501,8 +1510,16 @@ const DetallesFactura = () => {
           <Tabs.TabPane tab="Pago" key="2">
             <p>Historial de la factura</p>
 
+            {/* -----------------------------------------------------------------
+                Inicio del botón "Crear pagos".
+                Se muestra solo si:
+                  1. No hay pagos registrados o todavía queda monto por pagar.
+                  2. La factura no es de tipo "Egreso".
+                  3. La factura NO es PUE (Pago en una sola exhibición).
+                ----------------------------------------------------------------- */}
             {(!hasPagos || (hasPagos && montoRestante > 0)) &&
-              factura.tipocfdi !== "Egreso" && (
+              factura.tipocfdi !== "Egreso" &&
+              !esFacturaPUE && (
                 <div
                   style={{
                     display: "flex",
@@ -1524,6 +1541,7 @@ const DetallesFactura = () => {
                   </Link>
                 </div>
               )}
+            {/* Fin del botón "Crear pagos". */}
 
             <PaymentCards
               idFactura={id}
